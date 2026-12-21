@@ -72,21 +72,33 @@ function canUseCommands(msg) {
 
 client.on("messageCreate", async (msg) => {
   if (msg.author.bot) return;
-  if (!msg.content.startsWith(PREFIX)) return;
-  if (!canUseCommands(msg)) return;
-  // Strip the prefix, split on whitespace. First token is the command.
-  const parts = msg.content.slice(PREFIX.length).trim().split(/\s+/);
-  const cmd = (parts[0] ?? "").toLowerCase();
 
-  if (cmd === "roll") {
-    const roll = 1 + Math.floor(Math.random() * 6);
-    const prev = lastRoll.get(msg.author.id);
-    lastRoll.set(msg.author.id, roll);
-    // Two 1s in a row from the same user = snake eyes. The spoken form
-    // preserves the "1" at the front so the output is still the number
-    // first, then the flourish.
-    const body = roll === 1 && prev === 1 ? "1... snakeyes" : String(roll);
-    try { await msg.channel.send(body); } catch (e) { log("info", "roll send failed:", e?.message ?? e); }
+  // Prefix command branch (gated by the User role).
+  if (msg.content.startsWith(PREFIX)) {
+    if (!canUseCommands(msg)) return;
+    const parts = msg.content.slice(PREFIX.length).trim().split(/\s+/);
+    const cmd = (parts[0] ?? "").toLowerCase();
+
+    if (cmd === "roll") {
+      const roll = 1 + Math.floor(Math.random() * 6);
+      const prev = lastRoll.get(msg.author.id);
+      lastRoll.set(msg.author.id, roll);
+      // Two 1s in a row from the same user = snake eyes. The spoken form
+      // preserves the "1" at the front so the output is still the number
+      // first, then the flourish.
+      const body = roll === 1 && prev === 1 ? "1... snakeyes" : String(roll);
+      try { await msg.channel.send(body); } catch (e) { log("info", "roll send failed:", e?.message ?? e); }
+    }
+    return;
+  }
+
+  // Explicit @mention branch -- reply "hi". Only trips when the bot's
+  // mention token is in the message text, so Discord's Reply-button
+  // auto-ping (which doesn't embed the token in content) is ignored
+  // and the bot can't end up in a reply loop with itself.
+  const me = client.user?.id;
+  if (me && (msg.content.includes(`<@${me}>`) || msg.content.includes(`<@!${me}>`))) {
+    try { await msg.reply("hi"); } catch (e) { log("info", "mention reply failed:", e?.message ?? e); }
   }
 });
 
