@@ -181,6 +181,23 @@ client.on("messageCreate", async (msg) => {
       const target = msg.mentions.users.first() ?? msg.author;
       const url = target.displayAvatarURL({ size: 1024, extension: "png" });
       try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
+    } else if (cmd === "tiktok" || cmd === "tt") {
+      // ",tiktok <url>" -- Discord's built-in TikTok embed doesn't play
+      // video inline; swapping the host to vxtiktok.com returns a
+      // Discord-friendly embed that plays the video. vxtiktok also
+      // resolves short links (vm./vt.) and ignores tracking params, so
+      // we normalize to the bare "vxtiktok.com" host and drop the query
+      // string. Non-TikTok URLs are silently ignored.
+      const rest = parts.slice(1).join(" ").trim();
+      const match = rest.match(/https?:\/\/\S+/);
+      if (!match) return;
+      try {
+        const u = new URL(match[0]);
+        if (!u.hostname.toLowerCase().endsWith("tiktok.com")) return;
+        u.hostname = "vxtiktok.com";
+        u.search = "";
+        await msg.channel.send(u.toString());
+      } catch (e) { log("info", "tiktok send failed:", e?.message ?? e); }
     } else if (cmd === "kill") {
       // ",kill @user"  -> kill the mentioned member
       // ",kill"        -> no target means the killer yeets themselves
