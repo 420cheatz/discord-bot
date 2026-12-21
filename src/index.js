@@ -17,7 +17,10 @@
 //   BOT_PORT              default 4000
 //   BOT_LOG_LEVEL         "info" (default) or "debug"
 
-import { Client, GatewayIntentBits, DiscordAPIError } from "discord.js";
+import {
+  Client, GatewayIntentBits, DiscordAPIError,
+  REST, Routes, SlashCommandBuilder, AttachmentBuilder,
+} from "discord.js";
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 
@@ -181,23 +184,6 @@ client.on("messageCreate", async (msg) => {
       const target = msg.mentions.users.first() ?? msg.author;
       const url = target.displayAvatarURL({ size: 1024, extension: "png" });
       try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
-    } else if (cmd === "tiktok" || cmd === "tt") {
-      // ",tiktok <url>" -- Discord's built-in TikTok embed doesn't play
-      // video inline; swapping the host to vxtiktok.com returns a
-      // Discord-friendly embed that plays the video. vxtiktok also
-      // resolves short links (vm./vt.) and ignores tracking params, so
-      // we normalize to the bare "vxtiktok.com" host and drop the query
-      // string. Non-TikTok URLs are silently ignored.
-      const rest = parts.slice(1).join(" ").trim();
-      const match = rest.match(/https?:\/\/\S+/);
-      if (!match) return;
-      try {
-        const u = new URL(match[0]);
-        if (!u.hostname.toLowerCase().endsWith("tiktok.com")) return;
-        u.hostname = "vxtiktok.com";
-        u.search = "";
-        await msg.channel.send(u.toString());
-      } catch (e) { log("info", "tiktok send failed:", e?.message ?? e); }
     } else if (cmd === "kill") {
       // ",kill @user"  -> kill the mentioned member
       // ",kill"        -> no target means the killer yeets themselves
@@ -221,8 +207,88 @@ client.on("messageCreate", async (msg) => {
   }
 });
 
-client.once("clientReady", () => {
+// ---- slash commands ----
+// Registered on the configured guild only, so changes land instantly (vs
+// up to an hour for globals). A re-register on every boot is idempotent
+// -- Discord upserts by name.
+const SLASH_COMMANDS = [
+  new SlashCommandBuilder()
+    .setName("tiktok")
+    .setDescription("Fetch a TikTok video and post it as a file")
+    .addStringOption((opt) =>
+      opt.setName("url").setDescription("TikTok URL (full or short link)").setRequired(true),
+    )
+    .toJSON(),
+];
+
+client.once("clientReady", async () => {
   log("info", `bot online as ${client.user.tag} (${client.user.id})`);
+  try {
+    const rest = new REST({ version: "10" }).setToken(DISCORD_TOKEN);
+    await rest.put(
+      Routes.applicationGuildCommands(client.user.id, DISCORD_GUILD_ID),
+      { body: SLASH_COMMANDS },
+    );
+    log("info", `registered ${SLASH_COMMANDS.length} slash command(s) to guild ${DISCORD_GUILD_ID}`);
+  } catch (e) {
+    log("info", "slash command register failed:", e?.message ?? e);
+  }
+});
+
+// Discord's attachment limit for unboosted servers is 25 MiB. A TikTok
+// no-watermark MP4 is usually 2-10 MiB, so most will fit; we fall back to
+// posting the raw URL for the occasional oversize one.
+const DISCORD_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+async function resolveTiktokVideo(input) {
+  // Pull the first URL out of whatever the user typed. tikwm handles
+  // vm./vt./www./m. flavours and short links transparently.
+  const match = input.match(/https?:\/\/\S+/);
+  const url = match ? match[0] : input.trim();
+  const api = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
+  const r = await fetch(api, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) return null;
+  const j = await r.json();
+  if (j?.code !== 0 || !j?.data?.play) return null;
+  return { playUrl: String(j.data.play), title: String(j.data.title ?? "") };
+}
+
+client.on("interactionCreate", async (ix) => {
+  if (!ix.isChatInputCommand()) return;
+  if (ix.commandName !== "tiktok") return;
+
+  // Downloading the video takes a couple of seconds; defer so Discord
+  // doesn't time out the interaction after 3s.
+  await ix.deferReply();
+  try {
+    const raw = ix.options.getString("url", true);
+    const resolved = await resolveTiktokVideo(raw);
+    if (!resolved) { await ix.editReply("couldn't resolve that TikTok"); return; }
+
+    // Pull the MP4. If the server reports content-length and it's over
+    // the attachment cap, skip the download and just paste the URL.
+    const head = await fetch(resolved.playUrl, { method: "HEAD", signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    const headLen = Number(head?.headers.get("content-length") ?? 0);
+    if (headLen && headLen > DISCORD_MAX_ATTACHMENT_BYTES) {
+      await ix.editReply(resolved.playUrl);
+      return;
+    }
+
+    const resp = await fetch(resolved.playUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!resp.ok) { await ix.editReply("download failed"); return; }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > DISCORD_MAX_ATTACHMENT_BYTES) {
+      await ix.editReply(resolved.playUrl);
+      return;
+    }
+
+    await ix.editReply({
+      files: [new AttachmentBuilder(buf, { name: "tiktok.mp4" })],
+    });
+  } catch (e) {
+    log("info", "tiktok slash failed:", e?.message ?? e);
+    try { await ix.editReply("tiktok fetch failed"); } catch {}
+  }
 });
 
 async function assign(discordId, nickname) {
