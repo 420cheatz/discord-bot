@@ -62,9 +62,18 @@ const PREFIX = ",";
 // eyes. In-memory on purpose: resets on bot restart, no DB involved.
 const lastRoll = new Map();
 
+// Prefix commands are gated: only members holding the configured "User"
+// role can run them. Non-role users get no response at all (silent drop
+// keeps channels quiet; no griefing by spamming the prefix).
+function canUseCommands(msg) {
+  if (!msg.inGuild()) return false;
+  return msg.member?.roles.cache.has(DISCORD_USER_ROLE_ID) ?? false;
+}
+
 client.on("messageCreate", async (msg) => {
   if (msg.author.bot) return;
   if (!msg.content.startsWith(PREFIX)) return;
+  if (!canUseCommands(msg)) return;
   // Strip the prefix, split on whitespace. First token is the command.
   const parts = msg.content.slice(PREFIX.length).trim().split(/\s+/);
   const cmd = (parts[0] ?? "").toLowerCase();
