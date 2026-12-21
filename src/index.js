@@ -220,8 +220,6 @@ client.on("messageCreate", async (msg) => {
         "**slash commands**",
         "`/tiktok <url>` — fetch a TikTok video as an attachment",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
-        "",
-        "mentioning the bot (@didi) replies with hi",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
       catch (e) { log("info", "help send failed:", e?.message ?? e); }
