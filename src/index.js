@@ -62,6 +62,66 @@ const PREFIX = ",";
 // eyes. In-memory on purpose: resets on bot restart, no DB involved.
 const lastRoll = new Map();
 
+// One-line fortunes for ,fortune. Mix of classic cookie wisdom and
+// deadpan silliness. No emoji, no attribution, one line each.
+const FORTUNES = [
+  "A journey of a thousand miles begins with a single step",
+  "Your lucky numbers are 4, 8, 15, 16, 23, 42",
+  "You will find happiness in an unexpected place",
+  "Trouble sleeps when it has a bed to go back to",
+  "The best time to plant a tree was 20 years ago; the second best time is now",
+  "A closed mouth gathers no foot",
+  "You are not the strange one; everyone else is",
+  "Patience is bitter but its fruit is sweet",
+  "The early bird gets the worm; the second mouse gets the cheese",
+  "Do not fear what you cannot see; fear what is right next to you",
+  "You will meet someone new today, and they will owe you money",
+  "An opportunity disguised as hard work is still just hard work",
+  "A quiet person has a loud mind",
+  "Your next idea will be the one that sticks",
+  "Not every door is meant to be opened; some are locked for a reason",
+  "The shortest distance between two points is through the wall",
+  "If it looks too good to be true, it's probably a mimic",
+  "You have been chosen; you just don't know by whom",
+  "Someone is thinking of you right now, which is unsettling",
+  "Trust the process, but verify the paperwork",
+  "Eat the frog first; it is only going to get bigger",
+  "Fortune favors the bold, but insurance favors the careful",
+  "Ask the question; the answer is already yes",
+  "You will receive unexpected news from a distant acquaintance",
+  "A late reply is still a reply",
+  "Today is a good day to touch grass",
+  "Beware of the man who gives you free advice",
+  "Lost socks always return, but not always to the right drawer",
+  "Someday the thing you keep putting off will be easy",
+  "The only way out is through",
+];
+
+// Templates for ,kill @user. {killer} and {victim} get substituted.
+// Silly, no gore, past tense.
+const KILL_METHODS = [
+  "{killer} dropped a piano on {victim}",
+  "{killer} fed {victim} to a shark that was just passing through",
+  "{killer} challenged {victim} to a staring contest; {victim} did not win",
+  "{killer} yeeted {victim} into the sun",
+  "{killer} deleted {victim}'s system32",
+  "{killer} replaced {victim}'s coffee with decaf; it did not go well",
+  "{killer} explained Kubernetes to {victim} until {victim} evaporated",
+  "{killer} unplugged {victim}",
+  "{killer} told {victim} a knock-knock joke with no punchline",
+  "{killer} buried {victim} under an avalanche of unread emails",
+  "{killer} challenged {victim} to a Dark Souls boss and walked away",
+  "{killer} handed {victim} a controller with no batteries, then left",
+  "{killer} opened {victim}'s laptop camera; {victim} cringed into dust",
+  "{killer} let {victim} read the group chat all at once",
+  "{killer} invited {victim} to a two-hour meeting with no agenda",
+  "{killer} gave {victim} the wifi password from three apartments ago",
+  "{killer} rickrolled {victim} one too many times",
+  "{killer} finally pushed {victim} off the leaderboard",
+  "{killer} fed {victim} to the group project",
+  "{killer} told {victim} the ending of the show they're watching",
+];
+
 // Classic Magic 8-Ball lines: 10 affirmative, 5 non-committal, 5 negative.
 const EIGHT_BALL_ANSWERS = [
   "It is certain",
@@ -109,6 +169,27 @@ client.on("messageCreate", async (msg) => {
       // random regardless. Picking one line, no shake sound, no emoji.
       const answer = EIGHT_BALL_ANSWERS[Math.floor(Math.random() * EIGHT_BALL_ANSWERS.length)];
       try { await msg.channel.send(answer); } catch (e) { log("info", "8ball send failed:", e?.message ?? e); }
+    } else if (cmd === "fortune") {
+      const line = FORTUNES[Math.floor(Math.random() * FORTUNES.length)];
+      try { await msg.channel.send(line); } catch (e) { log("info", "fortune send failed:", e?.message ?? e); }
+    } else if (cmd === "avatar") {
+      // ",avatar"          -> author's own avatar
+      // ",avatar @user"    -> mentioned user's avatar
+      // Discord auto-embeds a bare image URL, so plain-text output still
+      // renders the picture inline. Extension "png" forces a static image
+      // even if the user has an animated avatar, matching the no-emoji feel.
+      const target = msg.mentions.users.first() ?? msg.author;
+      const url = target.displayAvatarURL({ size: 1024, extension: "png" });
+      try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
+    } else if (cmd === "kill") {
+      // ",kill @user"  -> kill the mentioned member
+      // ",kill"        -> no target means the killer yeets themselves
+      const victim = msg.mentions.members?.first() ?? msg.member;
+      const killerName = msg.member?.displayName ?? msg.author.username;
+      const victimName = victim?.displayName ?? victim?.user?.username ?? killerName;
+      const template = KILL_METHODS[Math.floor(Math.random() * KILL_METHODS.length)];
+      const line = template.replaceAll("{killer}", killerName).replaceAll("{victim}", victimName);
+      try { await msg.channel.send(line); } catch (e) { log("info", "kill send failed:", e?.message ?? e); }
     }
     return;
   }
