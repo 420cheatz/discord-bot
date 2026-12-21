@@ -31,6 +31,11 @@ const {
   BOT_SHARED_SECRET,
   BOT_PORT = "4000",
   BOT_LOG_LEVEL = "info",
+  // Bot -> API callbacks (currently only used by /userinfo for the
+  // reverse Discord -> cynth profile lookup). Both optional; if either
+  // is unset, /userinfo quietly omits the cynth profile line.
+  API_INTERNAL_URL,
+  PANEL_URL,
 } = process.env;
 
 for (const [k, v] of Object.entries({
@@ -219,7 +224,43 @@ const SLASH_COMMANDS = [
       opt.setName("url").setDescription("TikTok URL (full or short link)").setRequired(true),
     )
     .toJSON(),
+  new SlashCommandBuilder()
+    .setName("userinfo")
+    .setDescription("Show info about a user, with their cynth profile if linked")
+    .addUserOption((opt) =>
+      opt.setName("user").setDescription("User to look up (defaults to you)").setRequired(false),
+    )
+    .toJSON(),
 ];
+
+// Ask the cynth API whether a Discord user id is linked to a panel
+// account. Returns {username, seq} if linked, null otherwise. Non-fatal
+// for /userinfo -- a failed lookup just means we skip the cynth line.
+async function apiLookupByDiscord(discordId) {
+  if (!API_INTERNAL_URL) return null;
+  try {
+    const r = await fetch(`${API_INTERNAL_URL}/api/discord/lookup/${discordId}`, {
+      headers: { authorization: `Bearer ${BOT_SHARED_SECRET}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (r.status === 404) return null;
+    if (!r.ok) {
+      log("info", `discord lookup ${discordId} -> ${r.status}`);
+      return null;
+    }
+    const j = await r.json();
+    return { username: String(j.username), seq: Number(j.seq) };
+  } catch (e) {
+    log("info", "discord lookup failed:", e?.message ?? e);
+    return null;
+  }
+}
+
+// cynth profile URL format: https://cynth.lol/<username>.<seq>
+function cynthProfileUrl(username, seq) {
+  const base = PANEL_URL?.replace(/\/+$/, "") ?? "https://cynth.lol";
+  return `${base}/${encodeURIComponent(username)}.${seq}`;
+}
 
 client.once("clientReady", async () => {
   log("info", `bot online as ${client.user.tag} (${client.user.id})`);
@@ -255,6 +296,58 @@ async function resolveTiktokVideo(input) {
 
 client.on("interactionCreate", async (ix) => {
   if (!ix.isChatInputCommand()) return;
+
+  if (ix.commandName === "userinfo") {
+    await ix.deferReply();
+    try {
+      const target = ix.options.getUser("user") ?? ix.user;
+      // Guild fetch may fail if the target isn't a member -- still show
+      // their basic account info, just omit the member-only lines.
+      const member = ix.guild ? await ix.guild.members.fetch(target.id).catch(() => null) : null;
+
+      const createdTs = Math.floor(target.createdTimestamp / 1000);
+      const joinedTs = member?.joinedTimestamp ? Math.floor(member.joinedTimestamp / 1000) : null;
+
+      // Order roles by Discord's own hierarchy (highest first), skip
+      // @everyone. Up to 10 shown; "+N more" afterwards keeps the line
+      // from spilling into a monster embed.
+      const roleList = member
+        ? [...member.roles.cache.values()]
+            .filter((r) => r.id !== ix.guild.id)
+            .sort((a, b) => b.position - a.position)
+        : [];
+      const roleShown = roleList.slice(0, 10).map((r) => `<@&${r.id}>`).join(", ");
+      const roleTail = roleList.length > 10 ? `, +${roleList.length - 10} more` : "";
+      const rolesLine = roleList.length ? `roles: ${roleShown}${roleTail}` : "roles: none";
+
+      const cynth = await apiLookupByDiscord(target.id);
+      const cynthLine = cynth
+        ? `cynth: [${cynth.username}.${cynth.seq}](${cynthProfileUrl(cynth.username, cynth.seq)})`
+        : null;
+
+      const lines = [
+        `**${target.tag}** (<@${target.id}>)`,
+        `id: ${target.id}`,
+        `account created: <t:${createdTs}:R>`,
+        joinedTs ? `joined server: <t:${joinedTs}:R>` : null,
+        rolesLine,
+        cynthLine,
+      ].filter(Boolean);
+
+      await ix.editReply({
+        content: lines.join("\n"),
+        // Don't ping the target or any of their roles just because we
+        // rendered them -- allowed_mentions: [] suppresses all pings
+        // while still rendering the mention tokens as names.
+        allowedMentions: { parse: [] },
+      });
+    } catch (e) {
+      log("info", "userinfo failed:", e?.message ?? e);
+      try { await ix.editReply("userinfo failed"); } catch {}
+    }
+    return;
+  }
+
   if (ix.commandName !== "tiktok") return;
 
   // Downloading the video takes a couple of seconds; defer so Discord
