@@ -105,6 +105,20 @@ const FORTUNES = [
   "The only way out is through",
 ];
 
+// GIF links for ",gif". Mix of Discord CDN, Tenor, Klipy, and twitter
+// video-to-gif converters. Note: Discord CDN URLs carry signed expiry
+// query params (ex/is/hm) and die after a few weeks -- those will need
+// refreshing periodically or the message will show a broken link.
+const GIFS = [
+  "https://klipy.com/gifs/lebron-lebron-james-118",
+  "https://cdn.discordapp.com/attachments/1427442600549552189/1522755459247898654/togif.gif?ex=6b2a67c8&is=6b291648&hm=70a0673ad81fc50152fe9790e39ea2547f40892637f6048e0f4d4b06ea280f9f&",
+  "https://tenor.com/view/gdfactoryclips-gdfactory-gdfactory-mj-michael-jordan-face-palm-gdfactoryedits-mj-gif-9927990067014087676",
+  "https://klipy.com/gifs/dr-donut-smoking",
+  "https://gifconvert.vxtwitter.com/convert.avif?url=https://video.twimg.com/tweet_video/HP-QQblWcAA6I-J.mp4",
+  "https://cdn.discordapp.com/attachments/1369215514563313746/1448168441684033647/attachment.gif?ex=6b2aa436&is=6b2952b6&hm=61e3ee77fe05b8db643e239015f80e0ccb50f97ea86fe32026df6ad1df2dac51&",
+  "https://cdn.discordapp.com/attachments/1113022192783982633/1579948831989039276/attachment.gif?ex=6b2a2c43&is=6b28dac3&hm=55c13e97c1f6a7f49c4d6d3f3dcba5326e941fbe9b6aa3882b20c0ccab0f6f5b&",
+];
+
 // Templates for ,kill @user. {killer} and {victim} get substituted.
 // Silly, no gore, past tense.
 const KILL_METHODS = [
@@ -189,6 +203,9 @@ client.on("messageCreate", async (msg) => {
       const target = msg.mentions.users.first() ?? msg.author;
       const url = target.displayAvatarURL({ size: 1024, extension: "png" });
       try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
+    } else if (cmd === "gif") {
+      const url = GIFS[Math.floor(Math.random() * GIFS.length)];
+      try { await msg.channel.send(url); } catch (e) { log("info", "gif send failed:", e?.message ?? e); }
     } else if (cmd === "kill") {
       // ",kill @user"  -> kill the mentioned member
       // ",kill"        -> no target means the killer yeets themselves
