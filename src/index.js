@@ -62,20 +62,36 @@ const PREFIX = ",";
 // eyes. In-memory on purpose: resets on bot restart, no DB involved.
 const lastRoll = new Map();
 
-// Prefix commands are gated: only members holding the configured "User"
-// role can run them. Non-role users get no response at all (silent drop
-// keeps channels quiet; no griefing by spamming the prefix).
-function canUseCommands(msg) {
-  if (!msg.inGuild()) return false;
-  return msg.member?.roles.cache.has(DISCORD_USER_ROLE_ID) ?? false;
-}
+// Classic Magic 8-Ball lines: 10 affirmative, 5 non-committal, 5 negative.
+const EIGHT_BALL_ANSWERS = [
+  "It is certain",
+  "It is decidedly so",
+  "Without a doubt",
+  "Yes definitely",
+  "You may rely on it",
+  "As I see it, yes",
+  "Most likely",
+  "Outlook good",
+  "Yes",
+  "Signs point to yes",
+  "Reply hazy, try again",
+  "Ask again later",
+  "Better not tell you now",
+  "Cannot predict now",
+  "Concentrate and ask again",
+  "Don't count on it",
+  "My reply is no",
+  "My sources say no",
+  "Outlook not so good",
+  "Very doubtful",
+];
 
 client.on("messageCreate", async (msg) => {
   if (msg.author.bot) return;
 
-  // Prefix command branch (gated by the User role).
+  // Prefix command branch. Open to everyone in the guild for now.
   if (msg.content.startsWith(PREFIX)) {
-    if (!canUseCommands(msg)) return;
+    if (!msg.inGuild()) return;
     const parts = msg.content.slice(PREFIX.length).trim().split(/\s+/);
     const cmd = (parts[0] ?? "").toLowerCase();
 
@@ -88,6 +104,11 @@ client.on("messageCreate", async (msg) => {
       // first, then the flourish.
       const body = roll === 1 && prev === 1 ? "1... snakeyes" : String(roll);
       try { await msg.channel.send(body); } catch (e) { log("info", "roll send failed:", e?.message ?? e); }
+    } else if (cmd === "8ball") {
+      // Any text after ",8ball" is the (optional) question; the answer is
+      // random regardless. Picking one line, no shake sound, no emoji.
+      const answer = EIGHT_BALL_ANSWERS[Math.floor(Math.random() * EIGHT_BALL_ANSWERS.length)];
+      try { await msg.channel.send(answer); } catch (e) { log("info", "8ball send failed:", e?.message ?? e); }
     }
     return;
   }
