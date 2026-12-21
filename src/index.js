@@ -203,6 +203,28 @@ client.on("messageCreate", async (msg) => {
       const target = msg.mentions.users.first() ?? msg.author;
       const url = target.displayAvatarURL({ size: 1024, extension: "png" });
       try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
+    } else if (cmd === "help") {
+      // Single multi-line text block, backticks around each command for
+      // monospace rendering. Kept in sync by hand -- if a command is
+      // added below, add its line here too.
+      const lines = [
+        "**prefix commands**",
+        "`,roll` — rolls a d6 (snake eyes on back-to-back 1s)",
+        "`,8ball [question]` — magic 8-ball",
+        "`,fortune` — random fortune",
+        "`,avatar [@user]` — avatar link (self if no user)",
+        "`,gif` — random gif from the pool",
+        "`,kill [@user]` — silly rp kill",
+        "`,help` — this list",
+        "",
+        "**slash commands**",
+        "`/tiktok <url>` — fetch a TikTok video as an attachment",
+        "`/userinfo [user]` — user info, includes cynth profile if linked",
+        "",
+        "mentioning the bot (@didi) replies with hi",
+      ];
+      try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
+      catch (e) { log("info", "help send failed:", e?.message ?? e); }
     } else if (cmd === "gif") {
       const url = GIFS[Math.floor(Math.random() * GIFS.length)];
       try { await msg.channel.send(url); } catch (e) { log("info", "gif send failed:", e?.message ?? e); }
