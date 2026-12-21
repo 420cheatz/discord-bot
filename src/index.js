@@ -43,9 +43,42 @@ const log = (lvl, ...args) => {
 
 // Server Members Intent is required to fetch arbitrary members by id (so
 // the bot can act on a user who's in the guild but not in its cache yet).
-// Must also be enabled in the dev portal under Bot -> Privileged Intents.
+// GuildMessages + MessageContent are required to see prefix commands like
+// ",roll" in text channels. All three must ALSO be enabled in the dev
+// portal under Bot -> Privileged Intents.
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+
+// ---- prefix commands ----
+// All commands start with this character and run from chat messages.
+const PREFIX = ",";
+// Per-user last d6 roll. Lets ",roll" detect back-to-back 1s for snake
+// eyes. In-memory on purpose: resets on bot restart, no DB involved.
+const lastRoll = new Map();
+
+client.on("messageCreate", async (msg) => {
+  if (msg.author.bot) return;
+  if (!msg.content.startsWith(PREFIX)) return;
+  // Strip the prefix, split on whitespace. First token is the command.
+  const parts = msg.content.slice(PREFIX.length).trim().split(/\s+/);
+  const cmd = (parts[0] ?? "").toLowerCase();
+
+  if (cmd === "roll") {
+    const roll = 1 + Math.floor(Math.random() * 6);
+    const prev = lastRoll.get(msg.author.id);
+    lastRoll.set(msg.author.id, roll);
+    // Two 1s in a row from the same user = snake eyes. The spoken form
+    // preserves the "1" at the front so the output is still the number
+    // first, then the flourish.
+    const body = roll === 1 && prev === 1 ? "1... snakeyes" : String(roll);
+    try { await msg.channel.send(body); } catch (e) { log("info", "roll send failed:", e?.message ?? e); }
+  }
 });
 
 client.once("clientReady", () => {
