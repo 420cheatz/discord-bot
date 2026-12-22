@@ -19,6 +19,8 @@
 //   DISCORD_RELEASE_CHANNEL_ID  where release posts go. Required for the
 //                         /announce endpoint; /release falls back to the
 //                         channel it's used in
+//   DISCORD_RELEASE_ROLE_ID  the only role that can use /release. If unset,
+//                         the role named "ceo" is used
 //   INSTAGRAM_EMBED_HOSTS comma-separated embed hosts for /instagram, best first
 
 import {
@@ -46,6 +48,7 @@ const {
   API_INTERNAL_URL,
   PANEL_URL,
   DISCORD_RELEASE_CHANNEL_ID,
+  DISCORD_RELEASE_ROLE_ID,
   INSTAGRAM_EMBED_HOSTS = "kkinstagram.com,kirkstagram.com,vxinstagram.com",
 } = process.env;
 
@@ -254,7 +257,7 @@ client.on("messageCreate", async (msg) => {
         "`/instagram <url>` — fetch an Instagram post or reel as an attachment",
         "`/togif <image>` — convert an image to a gif",
         "`/caption <image> <text>` — add a caption above an image or gif",
-        "`/release [channel] [ping]` — post a release announcement (staff only)",
+        "`/release [channel] [ping]` — post a release announcement (ceo only)",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
@@ -424,7 +427,7 @@ async function resolveTiktokVideo(input) {
 }
 
 // ---- release posts ----
-// Two ways in: staff run /release (which opens a form, since slash options
+// Two ways in: the ceo role runs /release (which opens a form, since slash options
 // can't hold line breaks), or the API POSTs to /announce.
 
 // Post a release embed. `ping` is a role id, "everyone" or null. Throws
@@ -446,14 +449,23 @@ function httpUrlOrNull(s) {
   try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
 }
 
+// Strictly the release role: no bypass for admins or the server owner.
+function canRelease(ix) {
+  const roles = ix.member?.roles?.cache;
+  if (!roles) return false;
+  return DISCORD_RELEASE_ROLE_ID
+    ? roles.has(DISCORD_RELEASE_ROLE_ID)
+    : roles.some((role) => role.name.trim().toLowerCase() === "ceo");
+}
+
 async function openReleaseForm(ix) {
   const no = (content) => ix.reply({ content, flags: MessageFlags.Ephemeral });
-  // Discord hides the command from non-staff, but server admins can change
-  // that in settings, so check here too.
-  if (!ix.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return no("you need Manage Server for that");
+  // Discord can only hide commands by permission, not role, so staff with
+  // Manage Server still see this one. The role check is what blocks them.
+  if (!canRelease(ix)) return no("only the ceo role can use that");
   const role = ix.options.getRole("ping");
   const everyone = role?.id === ix.guildId;
-  if (everyone && !ix.memberPermissions.has(PermissionFlagsBits.MentionEveryone)) return no("you can't ping everyone");
+  if (everyone && !ix.memberPermissions?.has(PermissionFlagsBits.MentionEveryone)) return no("you can't ping everyone");
   const channelId = ix.options.getChannel("channel")?.id ?? (DISCORD_RELEASE_CHANNEL_ID || ix.channelId);
   const input = (id, label, style, max, required, placeholder) =>
     new ActionRowBuilder().addComponents(
@@ -475,7 +487,7 @@ async function openReleaseForm(ix) {
 
 async function submitReleaseForm(ix) {
   await ix.deferReply({ flags: MessageFlags.Ephemeral });
-  if (!ix.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) { await ix.editReply("you need Manage Server for that"); return; }
+  if (!canRelease(ix)) { await ix.editReply("only the ceo role can use that"); return; }
   const [, channelId, ping] = ix.customId.split(":");
   const rawUrl = ix.fields.getTextInputValue("url").trim();
   const url = httpUrlOrNull(rawUrl);
