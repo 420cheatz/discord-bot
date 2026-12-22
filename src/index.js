@@ -23,6 +23,7 @@ import {
 } from "discord.js";
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { imageToGif } from "./togif.js";
 
 const {
   DISCORD_TOKEN,
@@ -219,6 +220,7 @@ client.on("messageCreate", async (msg) => {
         "",
         "**slash commands**",
         "`/tiktok <url>` — fetch a TikTok video as an attachment",
+        "`/togif <image>` — convert an image to a gif",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
@@ -259,6 +261,13 @@ const SLASH_COMMANDS = [
     .setDescription("Fetch a TikTok video and post it as a file")
     .addStringOption((opt) =>
       opt.setName("url").setDescription("TikTok URL (full or short link)").setRequired(true),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("togif")
+    .setDescription("Convert an image to a GIF")
+    .addAttachmentOption((opt) =>
+      opt.setName("image").setDescription("Image to convert (PNG, JPG, WebP...)").setRequired(true),
     )
     .toJSON(),
   new SlashCommandBuilder()
@@ -313,10 +322,14 @@ client.once("clientReady", async () => {
   }
 });
 
-// Discord's attachment limit for unboosted servers is 25 MiB. A TikTok
-// no-watermark MP4 is usually 2-10 MiB, so most will fit; we fall back to
-// posting the raw URL for the occasional oversize one.
-const DISCORD_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+// Discord's attachment limit for unboosted servers is 10 MiB. Boosted
+// servers get more, and Discord reports the real limit on each interaction,
+// so prefer that and only fall back to this.
+const DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const maxAttachmentBytes = (ix) => ix.attachmentSizeLimit ?? DEFAULT_MAX_ATTACHMENT_BYTES;
+
+// Largest image /togif will download.
+const TOGIF_MAX_INPUT_BYTES = 25 * 1024 * 1024;
 
 async function resolveTiktokVideo(input) {
   // Pull the first URL out of whatever the user typed. tikwm handles
@@ -385,6 +398,28 @@ client.on("interactionCreate", async (ix) => {
     return;
   }
 
+  if (ix.commandName === "togif") {
+    await ix.deferReply();
+    try {
+      const file = ix.options.getAttachment("image", true);
+      if (!file.contentType?.startsWith("image/")) { await ix.editReply("that's not an image"); return; }
+      if (file.contentType.startsWith("image/gif")) { await ix.editReply("that's already a gif"); return; }
+      if (file.size > TOGIF_MAX_INPUT_BYTES) { await ix.editReply("that image is too big (25 MB max)"); return; }
+
+      const resp = await fetch(file.url, { signal: AbortSignal.timeout(30_000) });
+      if (!resp.ok) { await ix.editReply("download failed"); return; }
+      const gif = await imageToGif(Buffer.from(await resp.arrayBuffer()), maxAttachmentBytes(ix));
+      if (!gif) { await ix.editReply("the gif came out too big to upload"); return; }
+
+      const base = (file.name ?? "image").replace(/\.[^.]*$/, "") || "image";
+      await ix.editReply({ files: [new AttachmentBuilder(gif, { name: `${base}.gif` })] });
+    } catch (e) {
+      log("info", "togif failed:", e?.message ?? e);
+      try { await ix.editReply("couldn't convert that image"); } catch {}
+    }
+    return;
+  }
+
   if (ix.commandName !== "tiktok") return;
 
   // Downloading the video takes a couple of seconds; defer so Discord
@@ -395,11 +430,12 @@ client.on("interactionCreate", async (ix) => {
     const resolved = await resolveTiktokVideo(raw);
     if (!resolved) { await ix.editReply("couldn't resolve that TikTok"); return; }
 
+    const maxBytes = maxAttachmentBytes(ix);
     // Pull the MP4. If the server reports content-length and it's over
     // the attachment cap, skip the download and just paste the URL.
     const head = await fetch(resolved.playUrl, { method: "HEAD", signal: AbortSignal.timeout(10_000) }).catch(() => null);
     const headLen = Number(head?.headers.get("content-length") ?? 0);
-    if (headLen && headLen > DISCORD_MAX_ATTACHMENT_BYTES) {
+    if (headLen && headLen > maxBytes) {
       await ix.editReply(resolved.playUrl);
       return;
     }
@@ -407,7 +443,7 @@ client.on("interactionCreate", async (ix) => {
     const resp = await fetch(resolved.playUrl, { signal: AbortSignal.timeout(30_000) });
     if (!resp.ok) { await ix.editReply("download failed"); return; }
     const buf = Buffer.from(await resp.arrayBuffer());
-    if (buf.length > DISCORD_MAX_ATTACHMENT_BYTES) {
+    if (buf.length > maxBytes) {
       await ix.editReply(resolved.playUrl);
       return;
     }
@@ -485,12 +521,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Everything else requires the shared secret. constant-time compare on
-  // same-length strings only (the fast-path length check is also constant
-  // as far as an attacker can measure).
+  // same-length buffers only. Lengths are compared in bytes, not characters:
+  // timingSafeEqual throws on a byte-length mismatch, which a non-ASCII
+  // header would otherwise trigger.
   const auth = req.headers.authorization ?? "";
-  const got = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  const want = BOT_SHARED_SECRET;
-  if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) {
+  const got = Buffer.from(auth.startsWith("Bearer ") ? auth.slice(7) : "");
+  const want = Buffer.from(BOT_SHARED_SECRET);
+  if (got.length !== want.length || !timingSafeEqual(got, want)) {
     return send(res, 401, { error: "unauthorized" });
   }
 
