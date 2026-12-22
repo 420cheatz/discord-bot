@@ -240,7 +240,7 @@ client.on("messageCreate", async (msg) => {
     } else if (cmd === "help") {
       // Single multi-line text block, backticks around each command for
       // monospace rendering. Kept in sync by hand -- if a command is
-      // added below, add its line here too.
+      // added below, add its line here too. /release is left out on purpose.
       const lines = [
         "**prefix commands**",
         "`,roll` — rolls a d6 (snake eyes on back-to-back 1s)",
@@ -257,7 +257,6 @@ client.on("messageCreate", async (msg) => {
         "`/instagram <url>` — fetch an Instagram post or reel as an attachment",
         "`/togif <image>` — convert an image to a gif",
         "`/caption <image> <text>` — add a caption above an image or gif",
-        "`/release [channel] [ping]` — post a release announcement (ceo only)",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
