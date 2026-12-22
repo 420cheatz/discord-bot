@@ -19,8 +19,8 @@
 //   DISCORD_RELEASE_CHANNEL_ID  where release posts go. Required for the
 //                         /announce endpoint; /release falls back to the
 //                         channel it's used in
-//   DISCORD_RELEASE_ROLE_ID  the only role that can use /release. If unset,
-//                         the role named "ceo" is used
+//   DISCORD_RELEASE_ROLE_ID  the only role that can use /release
+//                         (defaults to the ceo role)
 //   INSTAGRAM_EMBED_HOSTS comma-separated embed hosts for /instagram, best first
 
 import {
@@ -450,13 +450,8 @@ function httpUrlOrNull(s) {
 }
 
 // Strictly the release role: no bypass for admins or the server owner.
-function canRelease(ix) {
-  const roles = ix.member?.roles?.cache;
-  if (!roles) return false;
-  return DISCORD_RELEASE_ROLE_ID
-    ? roles.has(DISCORD_RELEASE_ROLE_ID)
-    : roles.some((role) => role.name.trim().toLowerCase() === "ceo");
-}
+const RELEASE_ROLE_ID = DISCORD_RELEASE_ROLE_ID || "1560882076499189852"; // ceo
+const canRelease = (ix) => ix.member?.roles?.cache?.has(RELEASE_ROLE_ID) ?? false;
 
 async function openReleaseForm(ix) {
   const no = (content) => ix.reply({ content, flags: MessageFlags.Ephemeral });
