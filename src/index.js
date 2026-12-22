@@ -16,14 +16,17 @@
 // Optional:
 //   BOT_PORT              default 4000
 //   BOT_LOG_LEVEL         "info" (default) or "debug"
+//   INSTAGRAM_EMBED_HOSTS comma-separated embed hosts for /instagram, best first
 
 import {
   Client, GatewayIntentBits, DiscordAPIError,
-  REST, Routes, SlashCommandBuilder, AttachmentBuilder,
+  REST, Routes, SlashCommandBuilder, AttachmentBuilder, MessageFlags,
 } from "discord.js";
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { imageToGif } from "./togif.js";
+import { captionImage } from "./caption.js";
+import { twitterEmbedUrl, instagramPath, instagramEmbedUrl } from "./embeds.js";
 
 const {
   DISCORD_TOKEN,
@@ -37,6 +40,7 @@ const {
   // is unset, /userinfo quietly omits the cynth profile line.
   API_INTERNAL_URL,
   PANEL_URL,
+  INSTAGRAM_EMBED_HOSTS = "kkinstagram.com,kirkstagram.com,vxinstagram.com",
 } = process.env;
 
 for (const [k, v] of Object.entries({
@@ -240,7 +244,10 @@ client.on("messageCreate", async (msg) => {
         "",
         "**slash commands**",
         "`/tiktok <url>` — fetch a TikTok video as an attachment",
+        "`/twitter <url>` — post a Twitter/X link with a working embed",
+        "`/instagram <url>` — post an Instagram link with a working embed",
         "`/togif <image>` — convert an image to a gif",
+        "`/caption <image> <text>` — add a caption above an image or gif",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
@@ -288,6 +295,30 @@ const SLASH_COMMANDS = [
     .setDescription("Convert an image to a GIF")
     .addAttachmentOption((opt) =>
       opt.setName("image").setDescription("Image to convert (PNG, JPG, WebP...)").setRequired(true),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("caption")
+    .setDescription("Add a caption above an image or GIF")
+    .addAttachmentOption((opt) =>
+      opt.setName("image").setDescription("Image or GIF to caption").setRequired(true),
+    )
+    .addStringOption((opt) =>
+      opt.setName("text").setDescription("Caption text").setRequired(true).setMaxLength(200),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("twitter")
+    .setDescription("Post a Twitter/X link with a working embed")
+    .addStringOption((opt) =>
+      opt.setName("url").setDescription("Link to the tweet").setRequired(true),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("instagram")
+    .setDescription("Post an Instagram link with a working embed")
+    .addStringOption((opt) =>
+      opt.setName("url").setDescription("Link to the post or reel").setRequired(true),
     )
     .toJSON(),
   new SlashCommandBuilder()
@@ -348,8 +379,19 @@ client.once("clientReady", async () => {
 const DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const maxAttachmentBytes = (ix) => ix.attachmentSizeLimit ?? DEFAULT_MAX_ATTACHMENT_BYTES;
 
-// Largest image /togif will download.
-const TOGIF_MAX_INPUT_BYTES = 25 * 1024 * 1024;
+// Largest image /togif and /caption will download.
+const MAX_IMAGE_INPUT_BYTES = 25 * 1024 * 1024;
+
+// Download an interaction's image attachment. Returns { buf, base } or
+// { error } with a message to show the user.
+async function fetchImage(file) {
+  if (!file.contentType?.startsWith("image/")) return { error: "that's not an image" };
+  if (file.size > MAX_IMAGE_INPUT_BYTES) return { error: "that image is too big (25 MB max)" };
+  const resp = await fetch(file.url, { signal: AbortSignal.timeout(30_000) });
+  if (!resp.ok) return { error: "download failed" };
+  const base = (file.name ?? "image").replace(/\.[^.]*$/, "") || "image";
+  return { buf: Buffer.from(await resp.arrayBuffer()), base };
+}
 
 async function resolveTiktokVideo(input) {
   // Pull the first URL out of whatever the user typed. tikwm handles
@@ -422,20 +464,52 @@ client.on("interactionCreate", async (ix) => {
     await ix.deferReply();
     try {
       const file = ix.options.getAttachment("image", true);
-      if (!file.contentType?.startsWith("image/")) { await ix.editReply("that's not an image"); return; }
-      if (file.contentType.startsWith("image/gif")) { await ix.editReply("that's already a gif"); return; }
-      if (file.size > TOGIF_MAX_INPUT_BYTES) { await ix.editReply("that image is too big (25 MB max)"); return; }
-
-      const resp = await fetch(file.url, { signal: AbortSignal.timeout(30_000) });
-      if (!resp.ok) { await ix.editReply("download failed"); return; }
-      const gif = await imageToGif(Buffer.from(await resp.arrayBuffer()), maxAttachmentBytes(ix));
+      if (file.contentType?.startsWith("image/gif")) { await ix.editReply("that's already a gif"); return; }
+      const { buf, base, error } = await fetchImage(file);
+      if (error) { await ix.editReply(error); return; }
+      const gif = await imageToGif(buf, maxAttachmentBytes(ix));
       if (!gif) { await ix.editReply("the gif came out too big to upload"); return; }
 
-      const base = (file.name ?? "image").replace(/\.[^.]*$/, "") || "image";
       await ix.editReply({ files: [new AttachmentBuilder(gif, { name: `${base}.gif` })] });
     } catch (e) {
       log("info", "togif failed:", e?.message ?? e);
       try { await ix.editReply("couldn't convert that image"); } catch {}
+    }
+    return;
+  }
+
+  if (ix.commandName === "caption") {
+    await ix.deferReply();
+    try {
+      const { buf, base, error } = await fetchImage(ix.options.getAttachment("image", true));
+      if (error) { await ix.editReply(error); return; }
+      const out = await captionImage(buf, ix.options.getString("text", true), maxAttachmentBytes(ix));
+      if (!out) { await ix.editReply("the result came out too big to upload"); return; }
+      await ix.editReply({ files: [new AttachmentBuilder(out.data, { name: `${base}-caption.${out.ext}` })] });
+    } catch (e) {
+      log("info", "caption failed:", e?.message ?? e);
+      try { await ix.editReply("couldn't caption that image"); } catch {}
+    }
+    return;
+  }
+
+  if (ix.commandName === "twitter") {
+    const url = twitterEmbedUrl(ix.options.getString("url", true));
+    try { await ix.reply(url ?? { content: "that's not a tweet link", flags: MessageFlags.Ephemeral }); }
+    catch (e) { log("info", "twitter reply failed:", e?.message ?? e); }
+    return;
+  }
+
+  if (ix.commandName === "instagram") {
+    try {
+      const path = instagramPath(ix.options.getString("url", true));
+      if (!path) { await ix.reply({ content: "that's not an Instagram post or reel link", flags: MessageFlags.Ephemeral }); return; }
+      await ix.deferReply();
+      const hosts = INSTAGRAM_EMBED_HOSTS.split(",").map((h) => h.trim()).filter(Boolean);
+      await ix.editReply(await instagramEmbedUrl(path, hosts));
+    } catch (e) {
+      log("info", "instagram failed:", e?.message ?? e);
+      try { await ix.editReply("instagram embed failed"); } catch {}
     }
     return;
   }
