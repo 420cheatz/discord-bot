@@ -813,6 +813,32 @@ const server = http.createServer(async (req, res) => {
 
   if (!client.isReady()) return send(res, 503, { error: "not_ready" });
 
+  // { discord_id, content } -- DM a user who linked their account (the API
+  // sends these for profile comments).
+  if (req.method === "POST" && req.url === "/notify") {
+    let b;
+    try { b = await readJson(req); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+    const discordId = String(b?.discord_id ?? "");
+    if (!/^\d{5,25}$/.test(discordId)) return send(res, 400, { error: "bad_discord_id" });
+    const content = typeof b.content === "string" ? b.content.trim() : "";
+    if (!content || content.length > 2000) return send(res, 400, { error: "bad_content" });
+    try {
+      const user = await client.users.fetch(discordId);
+      await user.send({ content, allowedMentions: { parse: [] } });
+      return send(res, 200, { ok: true });
+    } catch (e) {
+      if (e instanceof DiscordAPIError) {
+        // 50007: they don't accept DMs from the server. Normal, nothing to fix.
+        if (e.code === 50007) return send(res, 409, { error: "dms_closed" });
+        log("info", `/notify discord error ${e.code}: ${e.message}`);
+        return send(res, 502, { error: "discord_error", code: e.code });
+      }
+      log("info", "/notify unexpected:", e);
+      return send(res, 500, { error: "server_error" });
+    }
+  }
+
   // { title, body, url?, ping? } -- ping is a role id or "everyone".
   if (req.method === "POST" && req.url === "/announce") {
     if (!DISCORD_RELEASE_CHANNEL_ID) return send(res, 503, { error: "no_release_channel" });
