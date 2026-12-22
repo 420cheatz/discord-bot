@@ -16,11 +16,16 @@
 // Optional:
 //   BOT_PORT              default 4000
 //   BOT_LOG_LEVEL         "info" (default) or "debug"
+//   DISCORD_RELEASE_CHANNEL_ID  where release posts go. Required for the
+//                         /announce endpoint; /release falls back to the
+//                         channel it's used in
 //   INSTAGRAM_EMBED_HOSTS comma-separated embed hosts for /instagram, best first
 
 import {
   Client, GatewayIntentBits, DiscordAPIError,
   REST, Routes, SlashCommandBuilder, AttachmentBuilder, MessageFlags,
+  ActionRowBuilder, ChannelType, EmbedBuilder, ModalBuilder, PermissionFlagsBits,
+  TextInputBuilder, TextInputStyle,
 } from "discord.js";
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
@@ -40,6 +45,7 @@ const {
   // is unset, /userinfo quietly omits the cynth profile line.
   API_INTERNAL_URL,
   PANEL_URL,
+  DISCORD_RELEASE_CHANNEL_ID,
   INSTAGRAM_EMBED_HOSTS = "kkinstagram.com,kirkstagram.com,vxinstagram.com",
 } = process.env;
 
@@ -248,6 +254,7 @@ client.on("messageCreate", async (msg) => {
         "`/instagram <url>` — fetch an Instagram post or reel as an attachment",
         "`/togif <image>` — convert an image to a gif",
         "`/caption <image> <text>` — add a caption above an image or gif",
+        "`/release [channel] [ping]` — post a release announcement (staff only)",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
@@ -320,6 +327,16 @@ const SLASH_COMMANDS = [
     .addStringOption((opt) =>
       opt.setName("url").setDescription("Link to the post or reel").setRequired(true),
     )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("release")
+    .setDescription("Post a release announcement")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption((opt) =>
+      opt.setName("channel").setDescription("Where to post (defaults to the release channel)")
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
+    )
+    .addRoleOption((opt) => opt.setName("ping").setDescription("Role to ping"))
     .toJSON(),
   new SlashCommandBuilder()
     .setName("userinfo")
@@ -406,6 +423,82 @@ async function resolveTiktokVideo(input) {
   return { playUrl: String(j.data.play), title: String(j.data.title ?? "") };
 }
 
+// ---- release posts ----
+// Two ways in: staff run /release (which opens a form, since slash options
+// can't hold line breaks), or the API POSTs to /announce.
+
+// Post a release embed. `ping` is a role id, "everyone" or null. Throws
+// "bad_channel" if the channel isn't a text channel in our guild.
+async function postRelease({ channelId, title, body, url, ping }) {
+  const channel = await client.channels.fetch(channelId);
+  if (channel?.guildId !== DISCORD_GUILD_ID || !channel.isTextBased()) throw new Error("bad_channel");
+  const embed = new EmbedBuilder().setTitle(title).setDescription(body).setColor(0x5865f2).setTimestamp();
+  if (url) embed.setURL(url);
+  return channel.send({
+    content: ping ? (ping === "everyone" ? "@everyone" : `<@&${ping}>`) : undefined,
+    embeds: [embed],
+    // Only the requested ping goes out, whatever the text contains.
+    allowedMentions: ping === "everyone" ? { parse: ["everyone"] } : { parse: [], roles: ping ? [ping] : [] },
+  });
+}
+
+function httpUrlOrNull(s) {
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
+}
+
+async function openReleaseForm(ix) {
+  const no = (content) => ix.reply({ content, flags: MessageFlags.Ephemeral });
+  // Discord hides the command from non-staff, but server admins can change
+  // that in settings, so check here too.
+  if (!ix.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return no("you need Manage Server for that");
+  const role = ix.options.getRole("ping");
+  const everyone = role?.id === ix.guildId;
+  if (everyone && !ix.memberPermissions.has(PermissionFlagsBits.MentionEveryone)) return no("you can't ping everyone");
+  const channelId = ix.options.getChannel("channel")?.id ?? (DISCORD_RELEASE_CHANNEL_ID || ix.channelId);
+  const input = (id, label, style, max, required, placeholder) =>
+    new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style)
+        .setMaxLength(max).setRequired(required).setPlaceholder(placeholder),
+    );
+  // The choices ride along in the form's id, so nothing is kept in memory.
+  await ix.showModal(
+    new ModalBuilder()
+      .setCustomId(`release:${channelId}:${everyone ? "everyone" : role?.id ?? ""}`)
+      .setTitle("New release")
+      .addComponents(
+        input("title", "Title", TextInputStyle.Short, 200, true, "v1.4.0"),
+        input("body", "What's new", TextInputStyle.Paragraph, 4000, true, "- added ...\n- fixed ..."),
+        input("url", "Link (optional)", TextInputStyle.Short, 500, false, "https://"),
+      ),
+  );
+}
+
+async function submitReleaseForm(ix) {
+  await ix.deferReply({ flags: MessageFlags.Ephemeral });
+  if (!ix.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) { await ix.editReply("you need Manage Server for that"); return; }
+  const [, channelId, ping] = ix.customId.split(":");
+  const rawUrl = ix.fields.getTextInputValue("url").trim();
+  const url = httpUrlOrNull(rawUrl);
+  const title = ix.fields.getTextInputValue("title").trim();
+  const body = ix.fields.getTextInputValue("body").trim();
+  const problem = !title || !body ? "it needs a title and some text" : rawUrl && !url ? "that link isn't valid" : null;
+  // The form is gone by now, so hand the text back rather than lose it.
+  if (problem) {
+    await ix.editReply({ content: `not posted: ${problem}. your text:`, files: [new AttachmentBuilder(Buffer.from(`${title}\n\n${body}\n\n${rawUrl}\n`), { name: "release.txt" })] });
+    return;
+  }
+  try {
+    const msg = await postRelease({ channelId, title, body, url, ping: ping || null });
+    await ix.editReply(`posted: ${msg.url}`);
+  } catch (e) {
+    log("info", "release post failed:", e?.message ?? e);
+    await ix.editReply({
+      content: `couldn't post in <#${channelId}>. check that I can view it, send messages and embed links there. your text:`,
+      files: [new AttachmentBuilder(Buffer.from(`${title}\n\n${body}\n\n${rawUrl}\n`), { name: "release.txt" })],
+    });
+  }
+}
+
 // Shared by /twitter and /instagram: upload the post's media, or post an
 // embed link if there's none or it won't fit. `post` is null for a bad link.
 async function replyWithMedia(ix, name, post, badLinkMessage) {
@@ -424,7 +517,16 @@ async function replyWithMedia(ix, name, post, badLinkMessage) {
 }
 
 client.on("interactionCreate", async (ix) => {
+  if (ix.isModalSubmit() && ix.customId.startsWith("release:")) {
+    try { await submitReleaseForm(ix); } catch (e) { log("info", "release form failed:", e?.message ?? e); }
+    return;
+  }
   if (!ix.isChatInputCommand()) return;
+
+  if (ix.commandName === "release") {
+    try { await openReleaseForm(ix); } catch (e) { log("info", "release failed:", e?.message ?? e); }
+    return;
+  }
 
   if (ix.commandName === "userinfo") {
     await ix.deferReply();
@@ -641,6 +743,31 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (!client.isReady()) return send(res, 503, { error: "not_ready" });
+
+  // { title, body, url?, ping? } -- ping is a role id or "everyone".
+  if (req.method === "POST" && req.url === "/announce") {
+    if (!DISCORD_RELEASE_CHANNEL_ID) return send(res, 503, { error: "no_release_channel" });
+    let b;
+    try { b = await readJson(req); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+    const title = typeof b?.title === "string" ? b.title.trim() : "";
+    const body = typeof b?.body === "string" ? b.body.trim() : "";
+    if (!title || title.length > 256) return send(res, 400, { error: "bad_title" });
+    if (!body || body.length > 4096) return send(res, 400, { error: "bad_body" });
+    const url = b.url ? httpUrlOrNull(b.url) : null;
+    if (b.url && !url) return send(res, 400, { error: "bad_url" });
+    const ping = b.ping ? String(b.ping) : null;
+    if (ping && !/^(everyone|\d{5,25})$/.test(ping)) return send(res, 400, { error: "bad_ping" });
+    try {
+      const msg = await postRelease({ channelId: DISCORD_RELEASE_CHANNEL_ID, title, body, url, ping });
+      return send(res, 200, { ok: true, message_id: msg.id });
+    } catch (e) {
+      log("info", "/announce failed:", e?.message ?? e);
+      if (e instanceof DiscordAPIError) return send(res, 502, { error: "discord_error", code: e.code });
+      if (e.message === "bad_channel") return send(res, 500, { error: "bad_channel" });
+      return send(res, 500, { error: "server_error" });
+    }
+  }
 
   if (req.method === "POST" && (req.url === "/assign" || req.url === "/revoke")) {
     let body;
