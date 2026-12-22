@@ -26,7 +26,7 @@ import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { imageToGif } from "./togif.js";
 import { captionImage } from "./caption.js";
-import { twitterEmbedUrl, instagramPath, instagramEmbedUrl } from "./embeds.js";
+import { parseTweet, tweetMedia, tweetLink, instagramPath, instagramMedia, instagramLink } from "./embeds.js";
 
 const {
   DISCORD_TOKEN,
@@ -244,8 +244,8 @@ client.on("messageCreate", async (msg) => {
         "",
         "**slash commands**",
         "`/tiktok <url>` — fetch a TikTok video as an attachment",
-        "`/twitter <url>` — post a Twitter/X link with a working embed",
-        "`/instagram <url>` — post an Instagram link with a working embed",
+        "`/twitter <url>` — fetch a tweet's video or images as attachments",
+        "`/instagram <url>` — fetch an Instagram post or reel as an attachment",
         "`/togif <image>` — convert an image to a gif",
         "`/caption <image> <text>` — add a caption above an image or gif",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
@@ -309,14 +309,14 @@ const SLASH_COMMANDS = [
     .toJSON(),
   new SlashCommandBuilder()
     .setName("twitter")
-    .setDescription("Post a Twitter/X link with a working embed")
+    .setDescription("Fetch a tweet's video or images and post them as files")
     .addStringOption((opt) =>
       opt.setName("url").setDescription("Link to the tweet").setRequired(true),
     )
     .toJSON(),
   new SlashCommandBuilder()
     .setName("instagram")
-    .setDescription("Post an Instagram link with a working embed")
+    .setDescription("Fetch an Instagram post or reel and post it as a file")
     .addStringOption((opt) =>
       opt.setName("url").setDescription("Link to the post or reel").setRequired(true),
     )
@@ -404,6 +404,23 @@ async function resolveTiktokVideo(input) {
   const j = await r.json();
   if (j?.code !== 0 || !j?.data?.play) return null;
   return { playUrl: String(j.data.play), title: String(j.data.title ?? "") };
+}
+
+// Shared by /twitter and /instagram: upload the post's media, or post an
+// embed link if there's none or it won't fit. `post` is null for a bad link.
+async function replyWithMedia(ix, name, post, badLinkMessage) {
+  try {
+    if (!post) { await ix.reply({ content: badLinkMessage, flags: MessageFlags.Ephemeral }); return; }
+    await ix.deferReply();
+    const files = await post.media().catch((e) => { log("info", `${name} media failed:`, e?.message ?? e); return null; });
+    if (!files) { log("info", `${name}: nothing to upload, posting link`); await ix.editReply(post.link); return; }
+    await ix.editReply({
+      files: files.map((f, i) => new AttachmentBuilder(f.data, { name: `${name}${files.length > 1 ? `-${i + 1}` : ""}.${f.ext}` })),
+    });
+  } catch (e) {
+    log("info", `${name} failed:`, e?.message ?? e);
+    try { await ix.editReply(`${name} fetch failed`); } catch {}
+  }
 }
 
 client.on("interactionCreate", async (ix) => {
@@ -494,23 +511,21 @@ client.on("interactionCreate", async (ix) => {
   }
 
   if (ix.commandName === "twitter") {
-    const url = twitterEmbedUrl(ix.options.getString("url", true));
-    try { await ix.reply(url ?? { content: "that's not a tweet link", flags: MessageFlags.Ephemeral }); }
-    catch (e) { log("info", "twitter reply failed:", e?.message ?? e); }
+    const tweet = parseTweet(ix.options.getString("url", true));
+    await replyWithMedia(ix, "twitter", tweet && {
+      media: () => tweetMedia(tweet, maxAttachmentBytes(ix)),
+      link: tweetLink(tweet),
+    }, "that's not a tweet link");
     return;
   }
 
   if (ix.commandName === "instagram") {
-    try {
-      const path = instagramPath(ix.options.getString("url", true));
-      if (!path) { await ix.reply({ content: "that's not an Instagram post or reel link", flags: MessageFlags.Ephemeral }); return; }
-      await ix.deferReply();
-      const hosts = INSTAGRAM_EMBED_HOSTS.split(",").map((h) => h.trim()).filter(Boolean);
-      await ix.editReply(await instagramEmbedUrl(path, hosts));
-    } catch (e) {
-      log("info", "instagram failed:", e?.message ?? e);
-      try { await ix.editReply("instagram embed failed"); } catch {}
-    }
+    const path = instagramPath(ix.options.getString("url", true));
+    const hosts = INSTAGRAM_EMBED_HOSTS.split(",").map((h) => h.trim()).filter(Boolean);
+    await replyWithMedia(ix, "instagram", path && {
+      media: () => instagramMedia(path, hosts, maxAttachmentBytes(ix)),
+      link: instagramLink(path, hosts),
+    }, "that's not an Instagram post or reel link");
     return;
   }
 
