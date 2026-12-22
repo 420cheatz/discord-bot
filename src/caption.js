@@ -73,7 +73,7 @@ export async function captionImage(input, text, maxBytes) {
       .resize({ width, height, fit: "fill" })
       .extend({ top: bar, background: "white" })
       .composite([{ input: overlay, tile: true, top: 0, left: 0 }]);
-    const data = await (animated ? img.gif() : img.png()).toBuffer();
+    const data = await (animated ? img.gif({ effort: 3 }) : img.png()).toBuffer();
     if (data.length <= maxBytes) return { data, ext: animated ? "gif" : "png" };
   }
   return null;

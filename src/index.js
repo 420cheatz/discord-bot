@@ -33,6 +33,7 @@ import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { imageToGif } from "./togif.js";
 import { captionImage } from "./caption.js";
+import { changeSpeed, deepfry } from "./effects.js";
 import { parseTweet, tweetMedia, tweetLink, instagramPath, instagramMedia, instagramLink } from "./embeds.js";
 
 const {
@@ -237,6 +238,13 @@ client.on("messageCreate", async (msg) => {
       const target = msg.mentions.users.first() ?? msg.author;
       const url = target.displayAvatarURL({ size: 1024, extension: "png" });
       try { await msg.channel.send(url); } catch (e) { log("info", "avatar send failed:", e?.message ?? e); }
+    } else if (cmd === "banner") {
+      // Banners aren't in the cached user object, so force a fresh fetch.
+      const target = msg.mentions.users.first() ?? msg.author;
+      try {
+        const user = await client.users.fetch(target.id, { force: true });
+        await msg.channel.send(user.bannerURL({ size: 1024 }) ?? "no banner set");
+      } catch (e) { log("info", "banner failed:", e?.message ?? e); }
     } else if (cmd === "help") {
       // Single multi-line text block, backticks around each command for
       // monospace rendering. Kept in sync by hand -- if a command is
@@ -247,6 +255,7 @@ client.on("messageCreate", async (msg) => {
         "`,8ball [question]` — magic 8-ball",
         "`,fortune` — random fortune",
         "`,avatar [@user]` — avatar link (self if no user)",
+        "`,banner [@user]` — profile banner (self if no user)",
         "`,gif` — random gif from the pool",
         "`,kill [@user]` — silly rp kill",
         "`,help` — this list",
@@ -257,6 +266,8 @@ client.on("messageCreate", async (msg) => {
         "`/instagram <url>` — fetch an Instagram post or reel as an attachment",
         "`/togif <image>` — convert an image to a gif",
         "`/caption <image> <text>` — add a caption above an image or gif",
+        "`/deepfry <image>` — deep fry an image or gif",
+        "`/speed <gif> <speed> [reverse]` — speed up, slow down or reverse a gif",
         "`/userinfo [user]` — user info, includes cynth profile if linked",
       ];
       try { await msg.channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } }); }
@@ -339,6 +350,25 @@ const SLASH_COMMANDS = [
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
     )
     .addRoleOption((opt) => opt.setName("ping").setDescription("Role to ping"))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("deepfry")
+    .setDescription("Deep fry an image or GIF")
+    .addAttachmentOption((opt) =>
+      opt.setName("image").setDescription("Image or GIF to fry").setRequired(true),
+    )
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("speed")
+    .setDescription("Speed up, slow down or reverse a GIF")
+    .addAttachmentOption((opt) =>
+      opt.setName("gif").setDescription("GIF to change").setRequired(true),
+    )
+    .addNumberOption((opt) =>
+      opt.setName("speed").setDescription("2 is twice as fast, 0.5 is half speed").setRequired(true)
+        .setMinValue(0.1).setMaxValue(10),
+    )
+    .addBooleanOption((opt) => opt.setName("reverse").setDescription("Play it backwards"))
     .toJSON(),
   new SlashCommandBuilder()
     .setName("userinfo")
@@ -614,6 +644,39 @@ client.on("interactionCreate", async (ix) => {
     } catch (e) {
       log("info", "caption failed:", e?.message ?? e);
       try { await ix.editReply("couldn't caption that image"); } catch {}
+    }
+    return;
+  }
+
+  if (ix.commandName === "deepfry") {
+    await ix.deferReply();
+    try {
+      const { buf, base, error } = await fetchImage(ix.options.getAttachment("image", true));
+      if (error) { await ix.editReply(error); return; }
+      const out = await deepfry(buf, maxAttachmentBytes(ix));
+      if (!out) { await ix.editReply("the result came out too big to upload"); return; }
+      await ix.editReply({ files: [new AttachmentBuilder(out.data, { name: `${base}-fried.${out.ext}` })] });
+    } catch (e) {
+      log("info", "deepfry failed:", e?.message ?? e);
+      try { await ix.editReply("couldn't fry that image"); } catch {}
+    }
+    return;
+  }
+
+  if (ix.commandName === "speed") {
+    await ix.deferReply();
+    try {
+      const { buf, base, error } = await fetchImage(ix.options.getAttachment("gif", true));
+      if (error) { await ix.editReply(error); return; }
+      const out = await changeSpeed(
+        buf, ix.options.getNumber("speed", true), ix.options.getBoolean("reverse") ?? false, maxAttachmentBytes(ix),
+      );
+      if (out === "still") { await ix.editReply("that's not animated"); return; }
+      if (!out) { await ix.editReply("the result came out too big to upload"); return; }
+      await ix.editReply({ files: [new AttachmentBuilder(out, { name: `${base}-speed.gif` })] });
+    } catch (e) {
+      log("info", "speed failed:", e?.message ?? e);
+      try { await ix.editReply("couldn't change that gif"); } catch {}
     }
     return;
   }

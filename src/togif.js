@@ -22,7 +22,7 @@ export async function imageToGif(input, maxBytes) {
     if (pages === 1) img = img.rotate();
     const out = await img
       .resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
-      .gif()
+      .gif({ effort: 3 }) // default 7 is ~10x slower for the same size
       .toBuffer();
     if (out.length <= maxBytes) return out;
   }
