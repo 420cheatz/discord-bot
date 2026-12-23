@@ -19,7 +19,7 @@
 //   DISCORD_RELEASE_CHANNEL_ID  where release posts go. Required for the
 //                         /announce endpoint; /release falls back to the
 //                         channel it's used in
-//   DISCORD_RELEASE_ROLE_ID  the only role that can use /release
+//   DISCORD_RELEASE_ROLE_ID  the only role that can use /release and /giveaway
 //                         (defaults to the ceo role)
 //   INSTAGRAM_EMBED_HOSTS comma-separated embed hosts for /instagram, best first
 
@@ -33,6 +33,7 @@ import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { imageToGif } from "./togif.js";
 import { captionImage } from "./caption.js";
+import { createGiveaways, giveawayCommand } from "./giveaway.js";
 import { changeSpeed, deepfry } from "./effects.js";
 import { parseTweet, tweetMedia, tweetLink, instagramPath, instagramMedia, instagramLink } from "./embeds.js";
 
@@ -43,9 +44,9 @@ const {
   BOT_SHARED_SECRET,
   BOT_PORT = "4000",
   BOT_LOG_LEVEL = "info",
-  // Bot -> API callbacks (currently only used by /userinfo for the
-  // reverse Discord -> cynth profile lookup). Both optional; if either
-  // is unset, /userinfo quietly omits the cynth profile line.
+  // Bot -> API callbacks: /userinfo looks up the cynth profile, and
+  // /giveaway keeps its giveaways there. Both optional; if either is unset,
+  // /userinfo quietly omits the profile line. /giveaway needs API_INTERNAL_URL.
   API_INTERNAL_URL,
   PANEL_URL,
   DISCORD_RELEASE_CHANNEL_ID,
@@ -248,7 +249,8 @@ client.on("messageCreate", async (msg) => {
     } else if (cmd === "help") {
       // Single multi-line text block, backticks around each command for
       // monospace rendering. Kept in sync by hand -- if a command is
-      // added below, add its line here too. /release is left out on purpose.
+      // added below, add its line here too. /release and /giveaway are left
+      // out on purpose.
       const lines = [
         "**prefix commands**",
         "`,roll` — rolls a d6 (snake eyes on back-to-back 1s)",
@@ -303,6 +305,7 @@ client.on("messageCreate", async (msg) => {
 // up to an hour for globals). A re-register on every boot is idempotent
 // -- Discord upserts by name.
 const SLASH_COMMANDS = [
+  giveawayCommand,
   new SlashCommandBuilder()
     .setName("tiktok")
     .setDescription("Fetch a TikTok video and post it as a file")
@@ -482,6 +485,14 @@ function httpUrlOrNull(s) {
 const RELEASE_ROLE_ID = DISCORD_RELEASE_ROLE_ID || "1560882076499189852"; // ceo
 const canRelease = (ix) => ix.member?.roles?.cache?.has(RELEASE_ROLE_ID) ?? false;
 
+const giveaways = createGiveaways({
+  client, guildId: DISCORD_GUILD_ID, apiUrl: API_INTERNAL_URL, secret: BOT_SHARED_SECRET, canManage: canRelease, log,
+});
+client.once("clientReady", () => {
+  if (!API_INTERNAL_URL) log("info", "API_INTERNAL_URL isn't set, so /giveaway won't work");
+  setInterval(() => giveaways.tick(), 1_000);
+});
+
 async function openReleaseForm(ix) {
   const no = (content) => ix.reply({ content, flags: MessageFlags.Ephemeral });
   // Discord can only hide commands by permission, not role, so staff with
@@ -553,6 +564,7 @@ async function replyWithMedia(ix, name, post, badLinkMessage) {
 }
 
 client.on("interactionCreate", async (ix) => {
+  if (await giveaways.handle(ix)) return;
   if (ix.isModalSubmit() && ix.customId.startsWith("release:")) {
     try { await submitReleaseForm(ix); } catch (e) { log("info", "release form failed:", e?.message ?? e); }
     return;

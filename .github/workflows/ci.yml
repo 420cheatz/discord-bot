@@ -26,7 +26,7 @@ jobs:
       - name: Everything parses and its imports exist
         run: |
           for f in src/*.js; do node --check "$f"; done
-          node --input-type=module -e 'for (const f of ["togif", "caption", "effects", "embeds"]) await import(`./src/${f}.js`)'
+          node --input-type=module -e 'for (const f of ["togif", "caption", "effects", "embeds", "giveaway"]) await import(`./src/${f}.js`)'
 
   # Tell the server this commit is good: auto-deploy.sh (api repo, deploy/)
   # picks it up within a minute. A branch with one file rather than a branch at
