@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Everything parses and its imports exist
+        run: |
+          for f in src/*.js; do node --check "$f"; done
+          node --input-type=module -e 'for (const f of ["togif", "caption", "effects", "embeds"]) await import(`./src/${f}.js`)'
+
+  # Tell the server this commit is good: auto-deploy.sh (api repo, deploy/)
+  # picks it up within a minute. A branch with one file rather than a branch at
+  # the commit itself, since GITHUB_TOKEN may not push workflow changes.
+  approve:
+    name: Approve for deploy
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record the commit in deploy-ok
+        run: |
+          git switch --orphan deploy-ok
+          echo "$GITHUB_SHA" > sha
+          git add sha
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -qm "ok: $GITHUB_SHA"
+          git push --force origin deploy-ok
