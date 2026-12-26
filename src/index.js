@@ -156,28 +156,56 @@ const GIFS = [
 ];
 
 // Templates for ,kill @user. {killer} and {victim} get substituted.
-// Silly, no gore, past tense.
 const KILL_METHODS = [
+  "{killer} punched {victim} to death",
+  "{killer} shot {victim}",
+  "{killer} shot {victim} in the back and called it a fair fight",
+  "{killer} headshot {victim} from 400 meters away",
+  "{killer} no-scoped {victim} off a rooftop",
+  "{killer} emptied a full mag into {victim} and only hit once. it was enough",
+  "{killer} stabbed {victim} in the back",
+  "{killer} brought a knife to {victim}'s gunfight and still won",
+  "{killer} beat {victim} to death with a frying pan",
+  "{killer} beat {victim} to death with their own shoe",
+  "{killer} took {victim} out with a crowbar",
+  "{killer} cut {victim} in half with a katana",
+  "{killer} put an axe through {victim}",
+  "{killer} shot {victim} full of arrows",
+  "{killer} ran {victim} over, then reversed to make sure",
+  "{killer} hit {victim} with a bus. nobody knows where the bus came from",
+  "{killer} pushed {victim} off a cliff",
+  "{killer} kicked {victim} into a volcano",
+  "{killer} threw {victim} into a woodchipper",
+  "{killer} threw {victim} out of a plane and kept the parachute",
+  "{killer} blew {victim} up. they're still finding pieces",
+  "{killer} left a grenade in {victim}'s pocket",
+  "{killer} called an airstrike on {victim}",
+  "{killer} set {victim} on fire and roasted marshmallows",
+  "{killer} electrocuted {victim}",
+  "{killer} poisoned {victim}'s drink",
+  "{killer} fed {victim} to a shark",
+  "{killer} let the bears have {victim}",
   "{killer} dropped a piano on {victim}",
-  "{killer} fed {victim} to a shark that was just passing through",
-  "{killer} challenged {victim} to a staring contest; {victim} did not win",
-  "{killer} yeeted {victim} into the sun",
-  "{killer} deleted {victim}'s system32",
-  "{killer} replaced {victim}'s coffee with decaf; it did not go well",
-  "{killer} explained Kubernetes to {victim} until {victim} evaporated",
-  "{killer} unplugged {victim}",
-  "{killer} told {victim} a knock-knock joke with no punchline",
-  "{killer} buried {victim} under an avalanche of unread emails",
-  "{killer} challenged {victim} to a Dark Souls boss and walked away",
-  "{killer} handed {victim} a controller with no batteries, then left",
-  "{killer} opened {victim}'s laptop camera; {victim} cringed into dust",
-  "{killer} let {victim} read the group chat all at once",
-  "{killer} invited {victim} to a two-hour meeting with no agenda",
-  "{killer} gave {victim} the wifi password from three apartments ago",
-  "{killer} rickrolled {victim} one too many times",
-  "{killer} finally pushed {victim} off the leaderboard",
-  "{killer} fed {victim} to the group project",
-  "{killer} told {victim} the ending of the show they're watching",
+  "{killer} buried {victim} alive",
+  "{killer} snapped {victim}'s neck",
+  "{killer} launched {victim} into the sun",
+  "{killer} hired a hitman for {victim}. it cost $4",
+  "{killer} finished {victim} off and took their loot",
+];
+
+// For ,kill with nobody (or yourself) mentioned. Only silly accidents: the
+// ones above would read as suicide with the same name twice.
+const OWN_DEATHS = [
+  "{victim} slipped on a banana peel and died",
+  "{victim} got flattened by a falling piano",
+  "{victim} was eaten by a shark. in a swimming pool",
+  "{victim} got hit by a bus while looking at their phone",
+  "{victim} tried to pet a bear",
+  "{victim} fell down the stairs and hit every single one",
+  "{victim} was struck by lightning. twice",
+  "{victim} got crushed by a vending machine that owed them a snack",
+  "{victim} was trampled by a flock of geese",
+  "{victim} got hit by a meteor. what are the odds",
 ];
 
 // Classic Magic 8-Ball lines: 10 affirmative, 5 non-committal, 5 negative.
@@ -279,13 +307,15 @@ client.on("messageCreate", async (msg) => {
       try { await msg.channel.send(url); } catch (e) { log("info", "gif send failed:", e?.message ?? e); }
     } else if (cmd === "kill") {
       // ",kill @user"  -> kill the mentioned member
-      // ",kill"        -> no target means the killer yeets themselves
+      // ",kill"        -> no target means the killer has an accident
       const victim = msg.mentions.members?.first() ?? msg.member;
       const killerName = msg.member?.displayName ?? msg.author.username;
       const victimName = victim?.displayName ?? victim?.user?.username ?? killerName;
-      const template = KILL_METHODS[Math.floor(Math.random() * KILL_METHODS.length)];
-      const line = template.replaceAll("{killer}", killerName).replaceAll("{victim}", victimName);
-      try { await msg.channel.send(line); } catch (e) { log("info", "kill send failed:", e?.message ?? e); }
+      const own = !victim || (victim.user?.id ?? victim.id) === msg.author.id;
+      const lines = own ? OWN_DEATHS : KILL_METHODS;
+      const template = lines[Math.floor(Math.random() * lines.length)];
+      const line = template.replaceAll("{killer}", () => killerName).replaceAll("{victim}", () => victimName);
+      try { await msg.channel.send({ content: line, allowedMentions: { parse: [] } }); } catch (e) { log("info", "kill send failed:", e?.message ?? e); }
     }
     return;
   }
