@@ -100,7 +100,7 @@ async function downloadAll(items, headers, maxBytes) {
 // ---- Twitter/X ----
 
 // FxTwitter's API asks callers to identify themselves.
-const API_HEADERS = { "user-agent": "cynth-discord-bot/0.1 (+https://cynth.lol)" };
+const API_HEADERS = { "user-agent": "cynth-discord-bot/0.1 (+https://cynth.cc)" };
 
 export async function tweetMedia({ id }, maxBytes) {
   const r = await fetch(`https://api.fxtwitter.com/2/status/${id}`, {

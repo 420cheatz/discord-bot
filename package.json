@@ -2,7 +2,7 @@
   "name": "cynth-discord-bot",
   "version": "0.1.0",
   "private": true,
-  "description": "Discord bot for cynth.lol: assigns the User role + nicknames members on link, revokes on unlink.",
+  "description": "Discord bot for cynth.cc: assigns the User role + nicknames members on link, revokes on unlink.",
   "main": "src/index.js",
   "type": "module",
   "scripts": {

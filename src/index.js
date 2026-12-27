@@ -435,9 +435,9 @@ async function apiLookupByDiscord(discordId) {
   }
 }
 
-// cynth profile URL format: https://cynth.lol/<username>.<seq>
+// cynth profile URL format: https://cynth.cc/<username>.<seq>
 function cynthProfileUrl(username, seq) {
-  const base = PANEL_URL?.replace(/\/+$/, "") ?? "https://cynth.lol";
+  const base = PANEL_URL?.replace(/\/+$/, "") ?? "https://cynth.cc";
   return `${base}/${encodeURIComponent(username)}.${seq}`;
 }
 
