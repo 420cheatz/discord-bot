@@ -779,11 +779,36 @@ client.on("interactionCreate", async (ix) => {
   }
 });
 
-async function assign(discordId, nickname) {
+/**
+ * Adds someone to the server with the permission they gave while linking
+ * (Discord's guilds.join). The bot needs Create Invite there. Null when it
+ * can't be done: banned, in too many servers, or a missing permission.
+ * Only the code and message are logged: the error itself holds their token.
+ */
+async function join(guild, discordId, accessToken) {
+  try {
+    await guild.members.add(discordId, { accessToken, force: true, fetchWhenExisting: false });
+    const member = await guild.members.fetch({ user: discordId, force: true });
+    log("info", `${discordId} joined by linking`);
+    return member;
+  } catch (e) {
+    log("info", `couldn't add ${discordId} to the server: ${e?.code ?? e?.status ?? ""} ${e?.message ?? "unknown"}`);
+    return null;
+  }
+}
+
+async function assign(discordId, nickname, accessToken) {
   const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
-  // .fetch(id) always hits the API -- intentional; a stale cached member
-  // can be gone from the guild, and we want a clean 404 in that case.
-  const member = await guild.members.fetch(discordId);
+  // force always hits the API -- intentional; a stale cached member can be
+  // gone from the guild, and then we want to add them, or a clean 404.
+  let member;
+  try {
+    member = await guild.members.fetch({ user: discordId, force: true });
+  } catch (e) {
+    if (!(e instanceof DiscordAPIError && e.code === 10007) || !accessToken) throw e;
+    member = await join(guild, discordId, accessToken);
+    if (!member) throw e;
+  }
 
   // Add the role first, then set the nickname. If the nickname set fails
   // (user's top role higher than the bot's, or the bot lacks Manage
@@ -917,7 +942,9 @@ const server = http.createServer(async (req, res) => {
     try {
       if (req.url === "/assign") {
         const nickname = body.nickname ? String(body.nickname).slice(0, 32) : null;
-        await assign(discordId, nickname);
+        // Only sent while linking, for someone who isn't in the server yet.
+        const accessToken = typeof body.access_token === "string" && body.access_token ? body.access_token : null;
+        await assign(discordId, nickname, accessToken);
       } else {
         await revoke(discordId);
       }
