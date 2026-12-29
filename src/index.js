@@ -41,6 +41,9 @@ const {
   DISCORD_TOKEN,
   DISCORD_GUILD_ID,
   DISCORD_USER_ROLE_ID,
+  // Optional: role granted on top of User when the linked account's
+  // effectiveTier is "beta". If unset, beta users just get the User role.
+  DISCORD_BETA_ROLE_ID,
   BOT_SHARED_SECRET,
   BOT_PORT = "4000",
   BOT_LOG_LEVEL = "info",
@@ -797,7 +800,23 @@ async function join(guild, discordId, accessToken) {
   }
 }
 
-async function assign(discordId, nickname, accessToken) {
+// Resolve the panel tier string into the set of role IDs the member
+// should hold on top of the base User role. "beta" gets the Beta role
+// if one is configured; anything else gets nothing extra.
+function tierRoles(tier) {
+  const out = [];
+  if (tier === "beta" && DISCORD_BETA_ROLE_ID) out.push(DISCORD_BETA_ROLE_ID);
+  return out;
+}
+
+// The set of cynth-managed roles for a given tier. Used on revoke/sync
+// to know which roles are OURS to take away -- everything else the
+// member has stays untouched.
+function managedRoles() {
+  return [DISCORD_USER_ROLE_ID, ...(DISCORD_BETA_ROLE_ID ? [DISCORD_BETA_ROLE_ID] : [])];
+}
+
+async function assign(discordId, nickname, accessToken, tier) {
   const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
   // force always hits the API -- intentional; a stale cached member can be
   // gone from the guild, and then we want to add them, or a clean 404.
@@ -815,6 +834,13 @@ async function assign(discordId, nickname, accessToken) {
   // Nicknames), the role was still granted -- that's the important part.
   if (!member.roles.cache.has(DISCORD_USER_ROLE_ID)) {
     await member.roles.add(DISCORD_USER_ROLE_ID, "cynth link");
+  }
+  // Grant any tier-specific role that goes on top of User (currently
+  // just Beta). Missing config = quietly skip.
+  for (const roleId of tierRoles(tier)) {
+    if (!member.roles.cache.has(roleId)) {
+      await member.roles.add(roleId, `cynth link (tier=${tier})`);
+    }
   }
   if (nickname && member.nickname !== nickname) {
     try {
@@ -837,11 +863,37 @@ async function revoke(discordId) {
   const member = await guild.members.fetch(discordId).catch(() => null);
   // Already gone from the guild -- treat as success. There's nothing to do.
   if (!member) return;
-  if (member.roles.cache.has(DISCORD_USER_ROLE_ID)) {
-    await member.roles.remove(DISCORD_USER_ROLE_ID, "cynth unlink");
+  for (const roleId of managedRoles()) {
+    if (member.roles.cache.has(roleId)) {
+      await member.roles.remove(roleId, "cynth unlink");
+    }
   }
   // Leaving the nickname alone on unlink is deliberate (see the project
   // design: "Just remove the role, leave them in server").
+}
+
+// Reconcile a linked member's roles with their current tier. Called by
+// the API when a tier mutates (admin change, order credit, subscription
+// expiry) without the user re-linking. Adds roles that should be there,
+// removes managed roles that no longer should.
+async function syncRoles(discordId, tier) {
+  const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
+  const member = await guild.members.fetch(discordId).catch(() => null);
+  if (!member) return; // not in the guild -- no-op, the link survives
+  // Base: always keep the User role for a linked user.
+  if (!member.roles.cache.has(DISCORD_USER_ROLE_ID)) {
+    await member.roles.add(DISCORD_USER_ROLE_ID, `cynth sync (tier=${tier})`);
+  }
+  const want = new Set(tierRoles(tier));
+  for (const roleId of managedRoles()) {
+    if (roleId === DISCORD_USER_ROLE_ID) continue; // handled above
+    const has = member.roles.cache.has(roleId);
+    if (want.has(roleId) && !has) {
+      await member.roles.add(roleId, `cynth sync (tier=${tier})`);
+    } else if (!want.has(roleId) && has) {
+      await member.roles.remove(roleId, `cynth sync (tier=${tier})`);
+    }
+  }
 }
 
 function send(res, status, body) {
@@ -931,22 +983,27 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (req.method === "POST" && (req.url === "/assign" || req.url === "/revoke")) {
+  if (req.method === "POST" && (req.url === "/assign" || req.url === "/revoke" || req.url === "/sync-roles")) {
     let body;
     try { body = await readJson(req); }
     catch (e) { return send(res, 400, { error: e.message }); }
 
     const discordId = String(body.discord_id ?? "");
     if (!/^\d{5,25}$/.test(discordId)) return send(res, 400, { error: "bad_discord_id" });
+    // Accepted tier strings mirror the panel's enum. Unknown values are
+    // treated as "no_access" so a typo doesn't accidentally grant a role.
+    const tier = typeof body.tier === "string" ? body.tier : "no_access";
 
     try {
       if (req.url === "/assign") {
         const nickname = body.nickname ? String(body.nickname).slice(0, 32) : null;
         // Only sent while linking, for someone who isn't in the server yet.
         const accessToken = typeof body.access_token === "string" && body.access_token ? body.access_token : null;
-        await assign(discordId, nickname, accessToken);
-      } else {
+        await assign(discordId, nickname, accessToken, tier);
+      } else if (req.url === "/revoke") {
         await revoke(discordId);
+      } else {
+        await syncRoles(discordId, tier);
       }
       return send(res, 200, { ok: true });
     } catch (e) {
